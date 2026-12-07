@@ -1,8 +1,8 @@
 "use client";
 
-import React, { useState } from "react";
-import { Upload, FileImage, Download, Trash2, ArrowUp, ArrowDown, Layers, CheckCircle2 } from "lucide-react";
-import { PDFDocument } from "pdf-lib";
+import React, { useEffect, useState } from "react";
+import { Upload, FileImage, Download, Trash2, ArrowUp, ArrowDown, CheckCircle2 } from "lucide-react";
+import { exportImages } from "@/lib/export-images";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -21,27 +21,31 @@ export function ImagesToPdfTool() {
   const [processing, setProcessing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const uploaded = e.target.files;
-    if (!uploaded || uploaded.length === 0) return;
+  const [loading, setLoading] = useState(false);
+  const [separate, setSeparate] = useState(false);
+  useEffect(() => () => { if (pdfUrl) URL.revokeObjectURL(pdfUrl); }, [pdfUrl]);
 
-    Array.from(uploaded).forEach((file) => {
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        setImages((prev) => [
-          ...prev,
-          {
-            id: Math.random().toString(36).substring(2, 9),
-            file,
-            name: file.name,
-            dataUrl: event.target?.result as string,
-          },
-        ]);
-      };
-      reader.readAsDataURL(file);
-    });
-
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = "";
+    if (!files.length) return;
+    setLoading(true);
     setPdfUrl(null);
+    setError(null);
+    try {
+      // Promise.all preserves selection order even when smaller files finish first.
+      const items = await Promise.all(files.map(file => new Promise<ImgItem>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve({ id: crypto.randomUUID(), file, name: file.name, dataUrl: String(reader.result) });
+        reader.onerror = () => reject(new Error("Could not read " + file.name));
+        reader.readAsDataURL(file);
+      })));
+      setImages(prev => [...prev, ...items]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not read the selected images.");
+    } finally {
+      setLoading(false);
+    }
   };
 
   const removeImg = (id: string) => {
@@ -69,51 +73,19 @@ export function ImagesToPdfTool() {
     setPdfUrl(null);
   };
 
-  const handleCreatePdf = async () => {
+  const handleCreatePdf = async (individual: boolean) => {
     if (images.length === 0) return;
 
     setProcessing(true);
+    setPdfUrl(null);
+    setSeparate(individual);
     setError(null);
 
     try {
-      const doc = await PDFDocument.create();
-
-      for (const item of images) {
-        const buffer = await item.file.arrayBuffer();
-        let embeddedImg;
-
-        if (item.file.type.includes("png")) {
-          embeddedImg = await doc.embedPng(buffer);
-        } else if (item.file.type.includes("jpeg") || item.file.type.includes("jpg")) {
-          embeddedImg = await doc.embedJpg(buffer);
-        } else {
-          // Fallback convert webp/other to png canvas first
-          const canvas = document.createElement("canvas");
-          const imgEl = new Image();
-          await new Promise<void>((resolve) => {
-            imgEl.onload = () => {
-              canvas.width = imgEl.width;
-              canvas.height = imgEl.height;
-              canvas.getContext("2d")?.drawImage(imgEl, 0, 0);
-              resolve();
-            };
-            imgEl.src = item.dataUrl;
-          });
-          const pngDataUrl = canvas.toDataURL("image/png");
-          const pngBytes = Uint8Array.from(atob(pngDataUrl.split(",")[1]), (c) => c.charCodeAt(0));
-          embeddedImg = await doc.embedPng(pngBytes);
-        }
-
-        const { width, height } = embeddedImg.scale(1);
-        const page = doc.addPage([width, height]);
-        page.drawImage(embeddedImg, { x: 0, y: 0, width, height });
-      }
-
-      const pdfBytes = await doc.save();
-      const blob = new Blob([pdfBytes as any], { type: "application/pdf" });
+      const blob = await exportImages(images, individual);
       setPdfUrl(URL.createObjectURL(blob));
-    } catch (err: any) {
-      setError("Failed to create PDF from images: " + (err.message || String(err)));
+    } catch (err) {
+      setError("Failed to create PDF from images: " + (err instanceof Error ? err.message : String(err)));
     } finally {
       setProcessing(false);
     }
@@ -132,7 +104,7 @@ export function ImagesToPdfTool() {
           </Badge>
         </div>
         <CardDescription className="text-muted-foreground">
-          Convert multiple JPG, PNG, or WEBP photos into a single well-structured PDF album.
+          Convert multiple JPG, PNG, or WEBP photos into one merged PDF or a ZIP of separate PDFs.
         </CardDescription>
       </CardHeader>
 
@@ -143,6 +115,7 @@ export function ImagesToPdfTool() {
             accept="image/*"
             multiple
             id="img-to-pdf-upload"
+            disabled={loading || processing}
             className="hidden"
             onChange={handleFileUpload}
           />
@@ -154,7 +127,7 @@ export function ImagesToPdfTool() {
               <Upload className="w-6 h-6" />
             </div>
             <div>
-              <p className="text-base font-semibold text-foreground">Select or Drag & Drop Image Files</p>
+              <p className="text-base font-semibold text-foreground">Select Image Files</p>
               <p className="text-xs text-muted-foreground mt-1">Select multiple images at once to combine.</p>
             </div>
             <Button variant="default">
@@ -193,7 +166,7 @@ export function ImagesToPdfTool() {
                       <Button
                         variant="ghost"
                         size="icon"
-                        disabled={idx === 0}
+                        disabled={loading || processing || idx === 0}
                         onClick={() => moveUp(idx)}
                         className="h-6 w-6 text-muted-foreground"
                       >
@@ -202,7 +175,7 @@ export function ImagesToPdfTool() {
                       <Button
                         variant="ghost"
                         size="icon"
-                        disabled={idx === images.length - 1}
+                        disabled={loading || processing || idx === images.length - 1}
                         onClick={() => moveDown(idx)}
                         className="h-6 w-6 text-muted-foreground"
                       >
@@ -211,6 +184,7 @@ export function ImagesToPdfTool() {
                       <Button
                         variant="ghost"
                         size="icon"
+                        disabled={loading || processing}
                         onClick={() => removeImg(img.id)}
                         className="h-6 w-6 text-destructive"
                       >
@@ -222,20 +196,28 @@ export function ImagesToPdfTool() {
               ))}
             </div>
 
-            <div className="flex items-center justify-end gap-3 pt-2 border-t border-border">
+            <div className="flex flex-wrap items-center justify-end gap-3 pt-2 border-t border-border">
               <Button
                 variant="outline"
-                onClick={() => setImages([])}
+                disabled={processing || loading}
+                onClick={() => { setImages([]); setPdfUrl(null); setError(null); }}
                 className="border-border text-muted-foreground hover:text-foreground"
               >
                 Clear All
               </Button>
               <Button
-                onClick={handleCreatePdf}
-                disabled={processing || images.length === 0}
+                variant="outline"
+                onClick={() => handleCreatePdf(true)}
+                disabled={processing || loading}
+              >
+                Create separate PDFs (ZIP)
+              </Button>
+              <Button
+                onClick={() => handleCreatePdf(false)}
+                disabled={processing || loading || images.length === 0}
                 className="bg-primary hover:bg-primary/80 text-primary-foreground font-medium px-6"
               >
-                {processing ? "Generating PDF..." : `Convert ${images.length} Images to PDF`}
+                {processing ? "Generating…" : "Create merged PDF"}
               </Button>
             </div>
           </div>
@@ -246,17 +228,17 @@ export function ImagesToPdfTool() {
             <div className="flex items-center gap-3">
               <CheckCircle2 className="w-6 h-6 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
               <div>
-                <h4 className="text-sm font-semibold text-emerald-700 dark:text-emerald-300">PDF Created Successfully!</h4>
+                <h4 className="text-sm font-semibold text-emerald-700 dark:text-emerald-300">{separate ? "Separate PDFs ready" : "Merged PDF ready"}</h4>
                 <p className="text-xs text-muted-foreground">All photos embedded and sized accurately.</p>
               </div>
             </div>
             <a
               href={pdfUrl}
-              download="images_album.pdf"
+              download={separate ? "individual_pdfs.zip" : "images_album.pdf"}
               className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-primary hover:bg-primary/80 text-primary-foreground rounded-none font-medium text-sm transition-all"
             >
               <Download className="w-4 h-4" />
-              Download Generated PDF
+              {separate ? "Download separate PDFs (ZIP)" : "Download merged PDF"}
             </a>
           </div>
         )}
