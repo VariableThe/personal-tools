@@ -30,3 +30,16 @@ test("separate export retains both duplicate names as distinct one-page PDFs", a
     expect(pdf.getPages().map(p=>p.getSize())).toEqual([i ? {width:3,height:2} : {width:2,height:4}]);
   }
 });
+
+test("unsupported canvas raises an error rather than returning a blank page", async () => {
+  const oldDoc = globalThis.document, oldImage = globalThis.Image;
+  try {
+    globalThis.document = { createElement: () => ({ getContext: () => null }) };
+    globalThis.Image = class { set src(_) { queueMicrotask(() => this.onload()); } };
+    const item = {file:new File([], "test.webp", {type:"image/webp"}),name:"test.webp", dataUrl:"data:image/webp;base64,"};
+    await expect(exportImages([item], false)).rejects.toThrow("Canvas unavailable");
+  } finally {
+    if (oldDoc === undefined) delete globalThis.document; else globalThis.document=oldDoc;
+    if (oldImage === undefined) delete globalThis.Image; else globalThis.Image=oldImage;
+  }
+});

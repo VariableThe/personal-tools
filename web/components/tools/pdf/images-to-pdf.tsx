@@ -116,12 +116,12 @@ export function ImagesToPdfTool() {
             multiple
             id="img-to-pdf-upload"
             disabled={loading || processing}
-            className="hidden"
+            className="peer sr-only"
             onChange={handleFileUpload}
           />
           <label
             htmlFor="img-to-pdf-upload"
-            className="cursor-pointer flex flex-col items-center justify-center space-y-3"
+            className="peer-focus-visible:outline peer-focus-visible:outline-2 cursor-pointer flex flex-col items-center justify-center space-y-3"
           >
             <div className="w-12 h-12 rounded-none bg-primary/10 flex items-center justify-center text-primary group-hover:scale-110 transition-transform">
               <Upload className="w-6 h-6" />
@@ -130,9 +130,7 @@ export function ImagesToPdfTool() {
               <p className="text-base font-semibold text-foreground">Select Image Files</p>
               <p className="text-xs text-muted-foreground mt-1">Select multiple images at once to combine.</p>
             </div>
-            <Button variant="default">
-              Choose Image Files
-            </Button>
+            <span className="bg-primary text-primary-foreground px-4 py-2 text-sm font-medium">Choose Image Files</span>
           </label>
         </div>
 
@@ -210,14 +208,14 @@ export function ImagesToPdfTool() {
                 onClick={() => handleCreatePdf(true)}
                 disabled={processing || loading}
               >
-                Create separate PDFs (ZIP)
+                {processing && separate ? "Generating ZIP…" : "Create separate PDFs (ZIP)"}
               </Button>
               <Button
                 onClick={() => handleCreatePdf(false)}
                 disabled={processing || loading || images.length === 0}
                 className="bg-primary hover:bg-primary/80 text-primary-foreground font-medium px-6"
               >
-                {processing ? "Generating…" : "Create merged PDF"}
+                {processing && !separate ? "Generating PDF…" : "Create merged PDF"}
               </Button>
             </div>
           </div>

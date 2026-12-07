@@ -21,14 +21,14 @@ export async function exportImages(images: readonly SourceImage[], individual: b
       const imgEl = new Image();
       await new Promise<void>((resolve, reject) => {
         imgEl.onerror = () => reject(new Error("Could not decode " + item.name));
-        imgEl.onload = () => {
-          canvas.width = imgEl.width;
-          canvas.height = imgEl.height;
-          canvas.getContext("2d")?.drawImage(imgEl, 0, 0);
-          resolve();
-        };
+        imgEl.onload = () => resolve();
         imgEl.src = item.dataUrl;
       });
+      canvas.width = imgEl.naturalWidth;
+      canvas.height = imgEl.naturalHeight;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("Canvas unavailable while converting " + item.name);
+      ctx.drawImage(imgEl, 0, 0);
       const pngDataUrl = canvas.toDataURL("image/png");
       const pngBytes = Uint8Array.from(atob(pngDataUrl.split(",")[1]), (c) => c.charCodeAt(0));
       embeddedImg = await target.embedPng(pngBytes);
