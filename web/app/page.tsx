@@ -72,7 +72,7 @@ const CATEGORIES: Record<string, { label: string; icon: LucideIcon; tools: ToolD
       { id: "rotate", label: "Rotate PDF", icon: RotateCw },
       { id: "watermark", label: "Watermark", icon: Stamp },
       { id: "numbers", label: "Page Numbers", icon: Hash },
-      { id: "img-to-pdf", label: "JPG to PDF", icon: FileImage },
+      { id: "img-to-pdf", label: "Images to PDF", icon: FileImage },
       { id: "pdf-to-png", label: "PDF to PNG", icon: ImageIcon },
       { id: "notebooklm", label: "Notes to PDF", icon: BookOpenText },
       { id: "pptx", label: "PPT Merge", icon: Presentation },
