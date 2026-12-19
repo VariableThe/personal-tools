@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import dynamic from "next/dynamic";
 import {
   Layers,
   Scissors,
@@ -30,31 +31,38 @@ import {
 } from "lucide-react";
 
 import { MergePdfTool } from "@/components/tools/pdf/merge-pdf";
-import { SplitPdfTool } from "@/components/tools/pdf/split-pdf";
-import { RotatePdfTool } from "@/components/tools/pdf/rotate-pdf";
-import { WatermarkPdfTool } from "@/components/tools/pdf/watermark-pdf";
-import { PageNumbersPdfTool } from "@/components/tools/pdf/page-numbers-pdf";
-import { ImagesToPdfTool } from "@/components/tools/pdf/images-to-pdf";
-import { PdfToPngTool } from "@/components/tools/pdf-to-png";
-import { NotebookLmToPdfTool } from "@/components/tools/notebooklm-to-pdf";
-import { PptMergeTool } from "@/components/tools/ppt/ppt-merge";
-
-import { ImageResizerTool } from "@/components/tools/image-resizer";
-import { CropImageTool } from "@/components/tools/image/crop-image";
-import { WatermarkImageTool } from "@/components/tools/image/watermark-image";
-import { RedactBlurTool } from "@/components/tools/image/redact-blur";
-import { ImageToTextTool } from "@/components/tools/image-to-text";
-import { ColorExtractorTool } from "@/components/tools/color-extractor";
-import { RemoveBgTool } from "@/components/tools/image/remove-bg";
-import { ImageUpscalerTool } from "@/components/tools/image/image-upscaler";
-
-import { XmlToCsvTool } from "@/components/tools/xml-to-csv";
-import { AudioTranscriberTool } from "@/components/tools/audio/audio-transcriber";
-import { VideoMontageTool } from "@/components/tools/video/montage-builder";
-import { KeepDiscardTool } from "@/components/tools/video/keep-or-discard";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Input } from "@/components/ui/input";
 import { ThemeToggle } from "@/components/theme-toggle";
+
+// Every tool except Merge PDF loads its code (and the libraries it imports) when first shown.
+// Merge PDF is the tool the server renders by default, so it is imported with the page.
+const loading = () => (
+  <p className="py-10 text-center font-mono text-xs uppercase tracking-wide text-muted-foreground">Loading tool…</p>
+);
+
+const SplitPdfTool = dynamic(() => import("@/components/tools/pdf/split-pdf").then((m) => m.SplitPdfTool), { loading });
+const RotatePdfTool = dynamic(() => import("@/components/tools/pdf/rotate-pdf").then((m) => m.RotatePdfTool), { loading });
+const WatermarkPdfTool = dynamic(() => import("@/components/tools/pdf/watermark-pdf").then((m) => m.WatermarkPdfTool), { loading });
+const PageNumbersPdfTool = dynamic(() => import("@/components/tools/pdf/page-numbers-pdf").then((m) => m.PageNumbersPdfTool), { loading });
+const ImagesToPdfTool = dynamic(() => import("@/components/tools/pdf/images-to-pdf").then((m) => m.ImagesToPdfTool), { loading });
+const PdfToPngTool = dynamic(() => import("@/components/tools/pdf-to-png").then((m) => m.PdfToPngTool), { loading });
+const NotebookLmToPdfTool = dynamic(() => import("@/components/tools/notebooklm-to-pdf").then((m) => m.NotebookLmToPdfTool), { loading });
+const PptMergeTool = dynamic(() => import("@/components/tools/ppt/ppt-merge").then((m) => m.PptMergeTool), { loading });
+
+const ImageResizerTool = dynamic(() => import("@/components/tools/image-resizer").then((m) => m.ImageResizerTool), { loading });
+const CropImageTool = dynamic(() => import("@/components/tools/image/crop-image").then((m) => m.CropImageTool), { loading });
+const WatermarkImageTool = dynamic(() => import("@/components/tools/image/watermark-image").then((m) => m.WatermarkImageTool), { loading });
+const RedactBlurTool = dynamic(() => import("@/components/tools/image/redact-blur").then((m) => m.RedactBlurTool), { loading });
+const ImageToTextTool = dynamic(() => import("@/components/tools/image-to-text").then((m) => m.ImageToTextTool), { loading });
+const ColorExtractorTool = dynamic(() => import("@/components/tools/color-extractor").then((m) => m.ColorExtractorTool), { loading });
+const RemoveBgTool = dynamic(() => import("@/components/tools/image/remove-bg").then((m) => m.RemoveBgTool), { loading });
+const ImageUpscalerTool = dynamic(() => import("@/components/tools/image/image-upscaler").then((m) => m.ImageUpscalerTool), { loading });
+
+const XmlToCsvTool = dynamic(() => import("@/components/tools/xml-to-csv").then((m) => m.XmlToCsvTool), { loading });
+const AudioTranscriberTool = dynamic(() => import("@/components/tools/audio/audio-transcriber").then((m) => m.AudioTranscriberTool), { loading });
+const VideoMontageTool = dynamic(() => import("@/components/tools/video/montage-builder").then((m) => m.VideoMontageTool), { loading });
+const KeepDiscardTool = dynamic(() => import("@/components/tools/video/keep-or-discard").then((m) => m.KeepDiscardTool), { loading });
 
 interface ToolDef {
   id: string;
