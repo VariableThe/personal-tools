@@ -158,37 +158,36 @@ function guessContentType(path: string): string | null {
   return null;
 }
 
-/** Ensure [Content_Types] covers `dstPath`, using the source type for `srcPath` when known. */
+/** Ensure [Content_Types] covers `dstPath` with the type the source declares for `srcPath`. */
 function ensureContentType(ctx: MergeCtx, srcPath: string, dstPath: string): void {
   const ext = baseName(dstPath).split(".").pop()?.toLowerCase() ?? "";
   for (const o of children(ctx.dstTypes, "Override")) {
     if (o.attrs["PartName"] === "/" + dstPath) return;
   }
-  for (const d of children(ctx.dstTypes, "Default")) {
-    if ((d.attrs["Extension"] ?? "").toLowerCase() === ext) return;
-  }
-  // Copy the source's own declaration.
+  const defaultFor = (types: XmlNode) =>
+    children(types, "Default").find((d) => (d.attrs["Extension"] ?? "").toLowerCase() === ext);
+  // The source's own declaration: an Override for the part, else the Default for its extension.
   let contentType: string | null = null;
   for (const o of children(ctx.srcTypes, "Override")) {
     if (o.attrs["PartName"] === "/" + srcPath) contentType = o.attrs["ContentType"];
   }
-  if (!contentType) {
-    for (const d of children(ctx.srcTypes, "Default")) {
-      if ((d.attrs["Extension"] ?? "").toLowerCase() === ext) {
-        ctx.dstTypes.children.push({ tag: "Default", attrs: { ...d.attrs }, children: [], text: "" });
-        return;
-      }
-    }
-    contentType = guessContentType(dstPath);
+  const srcDefault = contentType ? undefined : defaultFor(ctx.srcTypes);
+  if (!contentType) contentType = srcDefault?.attrs["ContentType"] || guessContentType(dstPath);
+  if (!contentType) return;
+  // A target Default covers the part only if it gives the same type. Every deck has
+  // Default xml = application/xml, so slides, layouts, masters etc. need an Override.
+  const dstDefault = defaultFor(ctx.dstTypes);
+  if (dstDefault?.attrs["ContentType"] === contentType) return;
+  if (!dstDefault && srcDefault) {
+    ctx.dstTypes.children.push({ tag: "Default", attrs: { ...srcDefault.attrs }, children: [], text: "" });
+    return;
   }
-  if (contentType) {
-    ctx.dstTypes.children.push({
-      tag: "Override",
-      attrs: { PartName: "/" + dstPath, ContentType: contentType },
-      children: [],
-      text: "",
-    });
-  }
+  ctx.dstTypes.children.push({
+    tag: "Override",
+    attrs: { PartName: "/" + dstPath, ContentType: contentType },
+    children: [],
+    text: "",
+  });
 }
 
 /** Copy a part (bytes) from src zip into the target, remapping on collision. */
