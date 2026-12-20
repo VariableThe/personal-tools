@@ -16,7 +16,6 @@ import {
   ArrowUpNarrowWide,
   GripVertical,
 } from "lucide-react";
-import { PDFDocument } from "pdf-lib";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -43,6 +42,8 @@ export function MergePdfTool() {
 
   const loadPageCount = async (id: string, file: File) => {
     try {
+      // Merge PDF is the default tool, so pdf-lib loads on first use rather than with the page.
+      const { PDFDocument } = await import("pdf-lib");
       const buffer = await file.arrayBuffer();
       const doc = await PDFDocument.load(buffer);
       const count = doc.getPageCount();
@@ -171,6 +172,7 @@ export function MergePdfTool() {
     setError(null);
 
     try {
+      const { PDFDocument } = await import("pdf-lib");
       const mergedPdf = await PDFDocument.create();
 
       for (const item of files) {
