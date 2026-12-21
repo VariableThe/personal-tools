@@ -2,13 +2,12 @@
 
 import React, { useState } from "react";
 import {
-  Upload,
+  Plus,
   FileText,
   Download,
   Trash2,
   ArrowUp,
   ArrowDown,
-  Layers,
   CheckCircle2,
   ArrowDownAZ,
   ArrowDownZA,
@@ -16,9 +15,9 @@ import {
   ArrowUpNarrowWide,
   GripVertical,
 } from "lucide-react";
-import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
+import { DitherWave } from "@/components/DitherWave";
 import { Alert } from "@/components/ui/alert";
 
 interface PdfFileItem {
@@ -34,6 +33,9 @@ type SortMode = "name-asc" | "name-desc" | "size-asc" | "size-desc";
 export function MergePdfTool() {
   const [files, setFiles] = useState<PdfFileItem[]>([]);
   const [mergedUrl, setMergedUrl] = useState<string | null>(null);
+  React.useEffect(() => () => {
+    if (mergedUrl) URL.revokeObjectURL(mergedUrl);
+  }, [mergedUrl]);
   const [mergedInfo, setMergedInfo] = useState<{ pages: number; size: number } | null>(null);
   const [processing, setProcessing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -53,10 +55,15 @@ export function MergePdfTool() {
     }
   };
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const uploaded = e.target.files;
+  const [hover, setHover] = useState(false);
+  const addFiles = (uploaded: FileList | null) => {
     if (!uploaded || uploaded.length === 0) return;
 
+    if (Array.from(uploaded).some((file) => !/\.pdf$/i.test(file.name))) {
+      setError("Choose PDF files only.");
+      return;
+    }
+    setError(null);
     const newItems: PdfFileItem[] = Array.from(uploaded).map((file) => ({
       id: Math.random().toString(36).substring(2, 9),
       file,
@@ -69,7 +76,6 @@ export function MergePdfTool() {
     setMergedUrl(null);
     setMergedInfo(null);
     newItems.forEach((item) => loadPageCount(item.id, item.file));
-    e.target.value = "";
   };
 
   const removeFile = (id: string) => {
@@ -195,49 +201,48 @@ export function MergePdfTool() {
   };
 
   return (
-    <Card>
-      <CardHeader className="space-y-1">
-        <div className="flex items-center justify-between">
-          <CardTitle className="text-xl font-bold flex items-center gap-2">
-            <Layers className="w-5 h-5 text-primary" />
-            Merge PDF Documents
-          </CardTitle>
-          <Badge variant="outline">
-            100% On-Device WASM
-          </Badge>
-        </div>
-        <CardDescription className="text-muted-foreground">
-          Combine multiple PDF files into a single unified document in any order you choose.
-        </CardDescription>
-      </CardHeader>
-
+    <Card className="merge-body">
       <CardContent className="space-y-6">
-        <div className="border-2 border-dashed border-border hover:border-primary/60 rounded-none p-8 transition-all bg-muted/40 text-center">
-          <input
-            type="file"
-            accept=".pdf"
-            multiple
-            id="merge-upload"
-            className="hidden"
-            onChange={handleFileUpload}
-          />
-          <label
-            htmlFor="merge-upload"
-            className="cursor-pointer flex flex-col items-center justify-center space-y-3"
-          >
-            <div className="w-12 h-12 rounded-none bg-primary/10 flex items-center justify-center text-primary group-hover:scale-110 transition-transform">
-              <Upload className="w-6 h-6" />
-            </div>
-            <div>
-              <p className="text-base font-semibold text-foreground">Select or Drag & Drop PDF Files</p>
-              <p className="text-xs text-muted-foreground mt-1">You can select multiple files at once.</p>
-            </div>
-            <Button variant="default">
-              Choose PDF Files
-            </Button>
+        <div className="drop-zone" data-busy={files.length > 0}
+          onDragOver={(e) => {
+            if (Array.from(e.dataTransfer.types).includes("Files")) {
+              e.preventDefault(); e.dataTransfer.dropEffect = "copy"; setHover(true);
+            }
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setHover(false);
+          }}
+          data-hover={hover}
+          onDrop={(e) => {
+            e.preventDefault(); setHover(false); addFiles(e.dataTransfer.files);
+          }}>
+          <input type="file" accept=".pdf" multiple id="merge-upload" className="sr-only"
+            onChange={(e) => { addFiles(e.target.files); e.target.value = ""; }} />
+          <label htmlFor="merge-upload">
+            {!files.length && (
+              <>
+                <DitherWave />
+                <svg viewBox="0 0 128 105" className="drop-sheets" aria-hidden>
+                  <g stroke="currentColor" strokeWidth="3.5" fill="var(--ground)" strokeLinejoin="miter">
+                    <g transform="rotate(-16 65 90)">
+                      <path d="M38 12H79L95 28V91H38Z" />
+                      <path d="M79 12V28H95" />
+                    </g>
+                    <g transform="rotate(10 64 80)">
+                      <path fill="currentColor" d="M45 8H87L103 24V89H45Z" />
+                      <path fill="var(--ground)" d="M89 7V23H104" stroke="var(--ground)" />
+                      <path d="M54 32H91M54 42H81" stroke="var(--ground)" strokeWidth="4" />
+                    </g>
+                  </g>
+                  <path d="M0 0H49V45H0Z" transform="translate(47 54) skewX(-7)" fill="var(--signal)" />
+                  <path fill="var(--ground)" d="M61 63H67V69H73V75H79V81H73V78H67V91H61V78H55V81H49V75H55V69H61Z" />
+                </svg>
+                <strong>{hover ? "Release to add" : "Drop PDFs here"}</strong>
+              </>
+            )}
+            <span className="choose-files"><Plus aria-hidden />{files.length ? "Add PDFs" : "Choose files"}</span>
           </label>
         </div>
-
         {error && (
           <Alert variant="destructive">
             {error}
@@ -346,6 +351,7 @@ export function MergePdfTool() {
                       variant="ghost"
                       size="icon"
                       disabled={idx === 0}
+                      aria-label={"Move up " + item.name}
                       onClick={() => moveUp(idx)}
                       className="h-8 w-8 text-muted-foreground hover:text-foreground"
                     >
@@ -355,6 +361,7 @@ export function MergePdfTool() {
                       variant="ghost"
                       size="icon"
                       disabled={idx === files.length - 1}
+                      aria-label={"Move down " + item.name}
                       onClick={() => moveDown(idx)}
                       className="h-8 w-8 text-muted-foreground hover:text-foreground"
                     >
@@ -363,6 +370,7 @@ export function MergePdfTool() {
                     <Button
                       variant="ghost"
                       size="icon"
+                      aria-label={"Remove " + item.name}
                       onClick={() => removeFile(item.id)}
                       className="h-8 w-8 text-destructive hover:text-destructive hover:bg-destructive/10"
                     >

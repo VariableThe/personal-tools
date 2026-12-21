@@ -2,6 +2,8 @@
 
 import React, { useState } from "react";
 import dynamic from "next/dynamic";
+import Image from "next/image";
+import personalLogo from "./personal-logo.png";
 import {
   Layers,
   Scissors,
@@ -15,7 +17,9 @@ import {
   FileText,
   BookOpenText,
   Pipette,
-  Code,
+  ChevronDown,
+  LockKeyhole,
+  ArrowUpRight,
   FolderKanban,
   Image as ImageIcon,
   Presentation,
@@ -31,14 +35,13 @@ import {
 } from "lucide-react";
 
 import { MergePdfTool } from "@/components/tools/pdf/merge-pdf";
-import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
-import { Input } from "@/components/ui/input";
+import "./signal.css";
 import { ThemeToggle } from "@/components/theme-toggle";
 
 // Every tool except Merge PDF loads its code (and the libraries it imports) when first shown.
 // Merge PDF is the tool the server renders by default, so it is imported with the page.
 const loading = () => (
-  <p className="py-10 text-center font-mono text-xs uppercase tracking-wide text-muted-foreground">Loading tool…</p>
+  <p className="py-10 text-center font-mono text-base">Loading tool…</p>
 );
 
 const SplitPdfTool = dynamic(() => import("@/components/tools/pdf/split-pdf").then((m) => m.SplitPdfTool), { loading });
@@ -153,289 +156,173 @@ function initialFavs(): string[] {
 
 const FAVS_KEY = "vrbl-favs";
 
+const TOOL_VIEWS: Record<string, React.ComponentType> = {
+  merge: MergePdfTool,
+  split: SplitPdfTool,
+  rotate: RotatePdfTool,
+  watermark: WatermarkPdfTool,
+  numbers: PageNumbersPdfTool,
+  "img-to-pdf": ImagesToPdfTool,
+  "pdf-to-png": PdfToPngTool,
+  notebooklm: NotebookLmToPdfTool,
+  pptx: PptMergeTool,
+  "remove-bg": RemoveBgTool,
+  upscale: ImageUpscalerTool,
+  compress: ImageResizerTool,
+  crop: CropImageTool,
+  "watermark-img": WatermarkImageTool,
+  redact: RedactBlurTool,
+  ocr: ImageToTextTool,
+  color: ColorExtractorTool,
+  transcribe: AudioTranscriberTool,
+  montage: VideoMontageTool,
+  sort: KeepDiscardTool,
+  xml: XmlToCsvTool,
+};
+
+const defaults: Record<string, string> = {
+  pdf: "merge", image: "compress", video: "montage", audio: "transcribe", data: "xml",
+};
+const allTools = Object.entries(CATEGORIES).flatMap(([cat, group]) =>
+  group.tools.map((tool) => ({ ...tool, cat }))
+);
+const listen = () => () => {};
+
 export default function Home() {
+  // Use the server default on first paint, then read the local selection.
+  const ready = React.useSyncExternalStore(listen, () => true, () => false);
   const [selection] = useState(initialSelection);
   const [category, setCategory] = useState(selection.category);
   const [activeTool, setActiveTool] = useState<Record<string, string>>({
-    pdf: selection.category === "pdf" ? selection.tool : "merge",
-    image: "compress",
-    audio: "transcribe",
-    video: "montage",
-    data: "xml",
+    ...defaults, [selection.category]: selection.tool,
   });
   const [query, setQuery] = useState("");
-  const [favs, setFavs] = useState<string[]>(initialFavs);
-
-  const totalTools = Object.values(CATEGORIES).reduce((n, c) => n + c.tools.length, 0);
+  const [saved, setSaved] = useState<string[]>(initialFavs);
+  const favs = ready && Array.isArray(saved) ? saved : [];
+  const [expanded, setExpanded] = useState(false);
+  const filter = React.useRef<HTMLInputElement>(null);
+  const chooser = React.useRef<HTMLButtonElement>(null);
+  const current = ready ? category : "pdf";
+  const active = ready ? activeTool[current] : defaults.pdf;
+  const selected = allTools.find((t) => t.id === active)!;
+  const Tool = TOOL_VIEWS[active];
+  const search = query.trim().toLowerCase();
+  const results = allTools.filter((t) => search
+    ? (t.label + " " + t.id + " " + t.cat).toLowerCase().includes(search)
+    : t.cat === current
+  ).sort((a,b) => Number(favs.includes(b.id)) - Number(favs.includes(a.id)));
 
   const selectTool = (cat: string, id: string) => {
     setCategory(cat);
     setActiveTool((prev) => ({ ...prev, [cat]: id }));
-    try {
-      const url = new URL(window.location.href);
-      url.searchParams.set("tool", id);
-      window.history.replaceState(null, "", url.toString());
-    } catch {
-      // URL sync is best-effort (e.g. sandboxed iframes)
-    }
+    setQuery("");
+    setExpanded(false);
+    if (expanded) chooser.current?.focus();
+    const url = new URL(window.location.href);
+    url.searchParams.set("tool", id);
+    window.history.replaceState(window.history.state, "", url.toString());
   };
 
   const toggleFav = (id: string) => {
-    setFavs((prev) => {
-      const next = prev.includes(id) ? prev.filter((f) => f !== id) : [...prev, id];
-      try {
-        localStorage.setItem(FAVS_KEY, JSON.stringify(next));
-      } catch {
-        // private mode etc. — favorites just don't persist
+    const next = favs.includes(id) ? favs.filter((f) => f !== id) : [...favs, id];
+    setSaved(next);
+    try {
+      localStorage.setItem(FAVS_KEY, JSON.stringify(next));
+    } catch {
+      // Persistent storage can be disabled. In-memory stars still work.
+    }
+  };
+
+  React.useEffect(() => {
+    const shortcut = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && expanded) {
+        setExpanded(false);
+        setQuery("");
+        chooser.current?.focus();
       }
-      return next;
-    });
-  };
+      if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (event.target instanceof HTMLElement && event.target.closest("input, textarea, select, [contenteditable]")) return;
+      event.preventDefault();
+      if (window.matchMedia("(max-width: 800px)").matches) setExpanded(true);
+      requestAnimationFrame(() => filter.current?.focus());
+    };
+    document.addEventListener("keydown",shortcut);
+    return () => document.removeEventListener("keydown",shortcut);
+  }, [expanded]);
 
-  const subBtn = (active: boolean) =>
-    `flex items-center gap-2 px-3.5 py-2 border text-xs font-mono uppercase tracking-wide transition-colors font-medium ${
-      active
-        ? "bg-primary text-primary-foreground border-primary"
-        : "bg-card border-border text-muted-foreground hover:text-foreground hover:border-foreground/30"
-    }`;
-
-  /** Tools for a category: favorites first, then filtered by search. */
-  const visibleTools = (cat: string): ToolDef[] => {
-    const q = query.trim().toLowerCase();
-    const tools = CATEGORIES[cat].tools.filter(
-      (t) => !q || t.label.toLowerCase().includes(q) || t.id.includes(q)
-    );
-    return [...tools].sort((a, b) => {
-      const fa = favs.includes(a.id) ? 0 : 1;
-      const fb = favs.includes(b.id) ? 0 : 1;
-      return fa - fb;
-    });
-  };
-
-  const toolButton = (cat: string, sub: ToolDef) => {
-    const Icon = sub.icon;
-    const isFav = favs.includes(sub.id);
-    return (
-      <span key={sub.id} className="inline-flex items-stretch">
-        <button onClick={() => selectTool(cat, sub.id)} className={subBtn(activeTool[cat] === sub.id)}>
-          <Icon className="w-4 h-4" /> {sub.label}
-        </button>
-        <button
-          onClick={() => toggleFav(sub.id)}
-          title={isFav ? "Remove from favorites" : "Add to favorites"}
-          aria-label={isFav ? `Unfavorite ${sub.label}` : `Favorite ${sub.label}`}
-          className={`px-1.5 border border-l-0 transition-colors ${
-            isFav
-              ? "border-primary bg-primary/10 text-primary"
-              : "border-border bg-card text-muted-foreground/40 hover:text-primary"
-          }`}
-        >
-          <Star className={`w-3.5 h-3.5 ${isFav ? "fill-current" : ""}`} />
-        </button>
-      </span>
-    );
-  };
-
-  /** Global results across every category while searching. */
-  const renderGlobalResults = () => {
-    const q = query.trim().toLowerCase();
-    const groups = Object.entries(CATEGORIES)
-      .map(([cat, def]) => ({
-        cat,
-        label: def.label,
-        tools: def.tools.filter(
-          (t) => t.label.toLowerCase().includes(q) || t.id.includes(q)
-        ),
-      }))
-      .filter((g) => g.tools.length > 0);
-    if (groups.length === 0) {
-      return <p className="text-center text-xs text-muted-foreground py-2">No tools match “{query}”.</p>;
-    }
-    return (
-      <div className="space-y-3 border-b border-border pb-4">
-        {groups.map((g) => (
-          <div key={g.cat} className="flex items-center gap-3 flex-wrap justify-center">
-            <span className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground w-full text-center sm:w-14 sm:text-right">
-              {g.label}
-            </span>
-            <div className="flex flex-wrap gap-2 justify-center">
-              {g.tools.map((t) => toolButton(g.cat, t))}
-            </div>
-          </div>
-        ))}
-      </div>
-    );
-  };
-
-  /** First global match (for Enter-to-jump). */
-  const firstMatch = (): { cat: string; id: string } | null => {
-    const q = query.trim().toLowerCase();
-    if (!q) return null;
-    for (const [cat, def] of Object.entries(CATEGORIES)) {
-      const hit = def.tools.find((t) => t.label.toLowerCase().includes(q) || t.id.includes(q));
-      if (hit) return { cat, id: hit.id };
-    }
-    return null;
-  };
-
-  const renderSubRow = (cat: string) => {
-    if (query.trim()) return renderGlobalResults();
-    const tools = visibleTools(cat);
-    return (
-      <div className="flex flex-wrap gap-2 justify-center border-b border-border pb-4">
-        {tools.map((sub) => toolButton(cat, sub))}
-      </div>
-    );
-  };
-
-  /** Active tool, falling back to the first visible match while searching. */
-  const shownTool = (cat: string): string => {
-    const tools = visibleTools(cat);
-    if (tools.some((t) => t.id === activeTool[cat])) return activeTool[cat];
-    return tools[0]?.id ?? "";
-  };
+  const star = (id: string, label: string) => (
+    <button type="button" className="tool-star" aria-pressed={favs.includes(id)}
+      title={favs.includes(id) ? "Unfavorite " + label : "Favorite " + label}
+      aria-label={favs.includes(id) ? "Unfavorite " + label : "Favorite " + label}
+      onClick={() => toggleFav(id)}>
+      <Star aria-hidden />
+    </button>
+  );
 
   return (
-    <div className="min-h-screen bg-background text-foreground selection:bg-primary selection:text-primary-foreground">
-      <div className="relative max-w-7xl mx-auto px-3 py-5 sm:px-4 space-y-5">
-        <header className="flex items-start justify-between gap-4">
-          <div className="space-y-2 min-w-0">
-            <h1 className="text-5xl sm:text-7xl font-black uppercase tracking-tighter leading-[0.9] p5-skew">
-              <span className="bg-foreground text-background px-2 py-0.5 inline-block p5-shadow">Tool</span>
-              <span className="text-primary"> Suite</span>
-            </h1>
-            <p className="text-[11px] lg:text-xs text-muted-foreground font-mono md:whitespace-nowrap">
-              <span className="md:hidden">{totalTools} utilities · 100% on-device</span>
-              <span className="hidden md:inline">
-                {totalTools} utilities · PDF · image · video · audio · data — 100% on-device, zero uploads. No
-                files ever leave your browser.
-              </span>
-            </p>
+    <main className="suite">
+      <header className="suite-mast">
+        <h1><span>Tool</span> Suite</h1>
+        <nav className="suite-tabs" aria-label="Tool categories">
+          {Object.entries(CATEGORIES).map(([cat, def]) => (
+            <button key={cat} type="button" aria-pressed={cat === current}
+              onClick={() => selectTool(cat,activeTool[cat])}>
+              {def.label}
+            </button>
+          ))}
+        </nav>
+        <ThemeToggle />
+      </header>
+      <div className="suite-floor">
+        <aside aria-label="Tools" className="suite-menu">
+          <div className="suite-fold">
+            <button ref={chooser} type="button" aria-controls="suite-chooser" aria-expanded={expanded}
+              onClick={() => { setExpanded(!expanded); setQuery(""); }}>
+              <selected.icon aria-hidden />{selected.label}<ChevronDown aria-hidden />
+            </button>
+            {star(active,selected.label)}
           </div>
-          <ThemeToggle />
-        </header>
-
-        <Tabs
-          value={category}
-          onValueChange={(cat) => selectTool(cat, shownTool(cat))}
-          className="w-full space-y-6"
-          // Favorites (localStorage) and ?tool= deep links intentionally
-          // differ between SSR and first client paint; client wins.
-          suppressHydrationWarning
-        >
-          <div className="space-y-2">
-            <div className="relative w-full sm:w-72 sm:ml-auto">
-              <Search className="w-4 h-4 absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none" />
-              <Input
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    const hit = firstMatch();
-                    if (hit) selectTool(hit.cat, hit.id);
+          <div id="suite-chooser" data-open={expanded}>
+            <div className="suite-search">
+              <Search aria-hidden />
+              <input type="search" value={query} ref={filter} aria-label="Find a tool"
+                placeholder="Find a tool" onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && search && results.length) {
+                    selectTool(results[0].cat, results[0].id);
+                  } else if (event.key === "Escape" && query) {
+                    event.preventDefault(); event.stopPropagation(); setQuery("");
                   }
-                }}
-                placeholder="Filter tools…"
-                aria-label="Filter tools"
-                className="pl-8 pr-8 h-9"
-              />
-              {query && (
-                <button
-                  onClick={() => setQuery("")}
-                  aria-label="Clear search"
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              )}
+                }} />
+              {query && <button type="button" aria-label="Clear search"
+                onClick={() => { setQuery(""); filter.current?.focus(); }}><X aria-hidden /></button>}
             </div>
-            <TabsList className="flex overflow-x-auto justify-start sm:grid sm:grid-cols-5 bg-card border border-border w-full h-auto p-1 gap-1">
-              {Object.entries(CATEGORIES).map(([cat, def]) => {
-                const CatIcon = def.icon;
-                return (
-                  <TabsTrigger
-                    key={cat}
-                    value={cat}
-                    className="data-[state=active]:bg-primary data-[state=active]:text-primary-foreground data-[state=active]:border-primary border border-transparent font-mono uppercase tracking-wide text-xs flex items-center justify-center gap-2 min-h-0 h-9 flex-none sm:flex-1"
-                  >
-                    <CatIcon className="w-4 h-4" />
-                    {def.label} ({def.tools.length})
-                  </TabsTrigger>
-                );
-              })}
-            </TabsList>
+            <nav aria-label="Choose tool">
+              {!results.length && <p role="status">No matches.</p>}
+              {results.map(({cat,id,label,icon:Icon}) => (
+                <div className="tool-item" key={id} data-active={id === active}>
+                  <button type="button" aria-pressed={id === active} onClick={() => selectTool(cat,id)}>
+                    <Icon aria-hidden /> {label}
+                  </button>
+                  {star(id,label)}
+                </div>
+              ))}
+            </nav>
           </div>
-
-          <TabsContent value="pdf" className="space-y-6">
-            {renderSubRow("pdf")}
-            <div>
-              {shownTool("pdf") === "merge" && <MergePdfTool />}
-              {shownTool("pdf") === "split" && <SplitPdfTool />}
-              {shownTool("pdf") === "rotate" && <RotatePdfTool />}
-              {shownTool("pdf") === "watermark" && <WatermarkPdfTool />}
-              {shownTool("pdf") === "numbers" && <PageNumbersPdfTool />}
-              {shownTool("pdf") === "img-to-pdf" && <ImagesToPdfTool />}
-              {shownTool("pdf") === "pdf-to-png" && <PdfToPngTool />}
-              {shownTool("pdf") === "notebooklm" && <NotebookLmToPdfTool />}
-              {shownTool("pdf") === "pptx" && <PptMergeTool />}
-            </div>
-          </TabsContent>
-
-          <TabsContent value="image" className="space-y-6">
-            {renderSubRow("image")}
-            <div>
-              {shownTool("image") === "remove-bg" && <RemoveBgTool />}
-              {shownTool("image") === "upscale" && <ImageUpscalerTool />}
-              {shownTool("image") === "compress" && <ImageResizerTool />}
-              {shownTool("image") === "crop" && <CropImageTool />}
-              {shownTool("image") === "watermark-img" && <WatermarkImageTool />}
-              {shownTool("image") === "redact" && <RedactBlurTool />}
-              {shownTool("image") === "ocr" && <ImageToTextTool />}
-              {shownTool("image") === "color" && <ColorExtractorTool />}
-            </div>
-          </TabsContent>
-
-          <TabsContent value="audio" className="space-y-6">
-            {query.trim() && renderGlobalResults()}
-            <div className="max-w-4xl mx-auto">
-              <AudioTranscriberTool />
-            </div>
-          </TabsContent>
-
-          <TabsContent value="video" className="space-y-6">
-            {renderSubRow("video")}
-            <div className="max-w-4xl mx-auto">
-              {shownTool("video") === "sort" ? <KeepDiscardTool /> : <VideoMontageTool />}
-            </div>
-          </TabsContent>
-
-          <TabsContent value="data" className="space-y-6">
-            {renderSubRow("data")}
-            <div>
-              {shownTool("data") === "xml" && <XmlToCsvTool />}
-            </div>
-          </TabsContent>
-        </Tabs>
-
-        <footer className="text-center pt-8 border-t border-border font-mono text-xs text-muted-foreground space-y-3">
-          <p className="uppercase tracking-wide">
-            {totalTools} tools · all local · vrbl.win design system · square · red · mono
-          </p>
-          <div className="flex items-center justify-center gap-4">
-            <a
-              href="https://github.com/VariableThe/personal-tools"
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1.5 border border-border px-3 py-1.5 hover:border-foreground hover:text-foreground transition-colors font-bold uppercase tracking-wide"
-            >
-              <Code className="w-4 h-4" /> GitHub
-            </a>
-            <a href="https://intro.vrbl.win" target="_blank" rel="noreferrer" className="hover:text-primary transition-colors">
-              intro.vrbl.win →
-            </a>
-          </div>
-        </footer>
+        </aside>
+        <section aria-label={selected.label} className="suite-desk">
+          <Tool />
+        </section>
       </div>
-    </div>
+      <footer className="suite-foot">
+        <span><LockKeyhole aria-hidden /> Files stay on your device</span>
+        <nav aria-label="More">
+          <a href="https://github.com/VariableThe/personal-tools" target="_blank" rel="noreferrer">GitHub <ArrowUpRight aria-hidden /></a>
+          <a className="suite-intro" href="https://intro.vrbl.win" target="_blank" rel="noreferrer">
+            <Image src={personalLogo} width={27} height={27} alt="" unoptimized /> Intro <ArrowUpRight aria-hidden />
+          </a>
+        </nav>
+      </footer>
+    </main>
   );
 }
