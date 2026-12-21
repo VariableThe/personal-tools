@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import JSZip from "jszip";
 import { PDFDocument } from "pdf-lib";
@@ -32,7 +33,7 @@ const imageWithoutGeometry = `<p:pic>
   <p:blipFill><a:blip r:embed="rIdImage"/></p:blipFill><p:spPr/>
 </p:pic>`;
 
-async function fixtureSlide(slide: string, raster?: Uint8Array): Promise<Uint8Array> {
+async function fixtureSlide(slide: string, raster?: Uint8Array, layout?: string): Promise<Uint8Array> {
   const zip = new JSZip();
   zip.file(
     "ppt/presentation.xml",
@@ -43,12 +44,17 @@ async function fixtureSlide(slide: string, raster?: Uint8Array): Promise<Uint8Ar
     `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>`
   );
   zip.file("ppt/slides/slide1.xml", slide);
+  const relationships: string[] = [];
   if (raster) {
     zip.file("ppt/media/fixture.png", raster);
-    zip.file(
-      "ppt/slides/_rels/slide1.xml.rels",
-      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdImage" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/fixture.png"/></Relationships>'
-    );
+    relationships.push('<Relationship Id="rIdImage" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/fixture.png"/>');
+  }
+  if (layout) {
+    zip.file("ppt/slideLayouts/slideLayout1.xml", layout);
+    relationships.push('<Relationship Id="rIdLayout" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>');
+  }
+  if (relationships.length) {
+    zip.file("ppt/slides/_rels/slide1.xml.rels", '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + relationships.join("") + "</Relationships>");
   }
   return zip.generateAsync({ type: "uint8array" });
 }
@@ -138,15 +144,83 @@ for (const shape of [
   );
 }
 
-const darkSlide = slideXml(textShape("Text on a dark slide")).replace(
+
+const rgbFill = '<a:solidFill><a:srgbClr val="081A37"/></a:solidFill>';
+const slideWithBg = (shapes: string, fill = rgbFill) => slideXml(shapes).replace(
   "<p:cSld>",
-  '<p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val="081A37"/></a:solidFill></p:bgPr></p:bg>'
+  "<p:cSld><p:bg><p:bgPr>" + fill + "<a:effectLst/></p:bgPr></p:bg>"
 );
-const darkDeck = await extractDeckContent(await fixtureSlide(darkSlide));
-assert.deepEqual(darkDeck.unsupported, [{ slide: 1, kinds: ["custom slide background"] }]);
+const whiteTitle = textShape("White text on the original dark blue background")
+  .replace("<p:cNvSpPr/>", '<p:cNvSpPr txBox="1"/>')
+  .replace('<a:rPr sz="1800"/>', '<a:rPr sz="1800"><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill></a:rPr>');
+const darkDeck = await extractDeckContent(await fixtureSlide(slideWithBg(whiteTitle)));
+assert.deepEqual(darkDeck.unsupported, []);
+assert.deepEqual(darkDeck.slides[0].background, { r: 8 / 255, g: 26 / 255, b: 55 / 255 });
+const rendered = await deckContentToPdf(darkDeck, { deckName: "solid-background-fixture" });
+assert.equal((await PDFDocument.load(rendered)).getPageCount(), 1);
+
+for (const fill of [
+  '<a:gradFill/>',
+  '<a:solidFill><a:schemeClr val="bg1"/></a:solidFill>',
+  '<a:solidFill><a:srgbClr val="081A37"><a:alpha val="50000"/></a:srgbClr></a:solidFill>',
+]) {
+  const deck = await extractDeckContent(await fixtureSlide(slideWithBg(whiteTitle, fill)));
+  await assert.rejects(() => deckContentToPdf(deck, { deckName: "complex-background" }), /complex slide background/);
+}
+for (const text of [
+  whiteTitle.replace('<p:cNvPr id="1" name="Text"/>', '<p:cNvPr id="1" name="Text" hidden="1"/>'),
+  whiteTitle.replace('val="FFFFFF"', 'val="081A37"'),
+  whiteTitle.replace('<a:xfrm>', '<a:xfrm rot="60000">'),
+  whiteTitle + whiteTitle,
+  textShape("Inherited text is unsupported"),
+]) {
+  const deck = await extractDeckContent(await fixtureSlide(slideWithBg(text)));
+  await assert.rejects(() => deckContentToPdf(deck, { deckName: "unexpected-foreground" }), /unsupported or overlapping foreground/);
+}
+
+const inheritedLayout = '<p:sldLayout><p:cSld><p:spTree>' + textShape("Inherited decoration") + "</p:spTree></p:cSld></p:sldLayout>";
+const layoutDeck = await extractDeckContent(await fixtureSlide(slideWithBg(whiteTitle), undefined, inheritedLayout));
+await assert.rejects(() => deckContentToPdf(layoutDeck, { deckName: "inherited-decoration" }), /inherited layout/);
+const croppedOnDark = await extractDeckContent(await fixtureSlide(slideWithBg(
+  whiteTitle + image('<a:srcRect l="50000"/>' + stretch),
+), raster));
+assert(croppedOnDark.slides[0].shapes.every((shape) => shape.kind !== "image"));
 await assert.rejects(
-  () => deckContentToPdf(darkDeck, { deckName: "background-fixture" }),
-  /unsupported visual content.*custom slide background/
+  () => deckContentToPdf(croppedOnDark, { deckName: "cropped-image-on-dark-background" }),
+  /image with cropped, clipped or ambiguous fill/
 );
+const hidden = await extractDeckContent(await fixtureSlide(slideWithBg(whiteTitle).replace("<p:sld ", '<p:sld show="0" ')));
+await assert.rejects(() => deckContentToPdf(hidden, { deckName: "hidden-slide" }), /hidden slide/);
+const clipped = await extractDeckContent(await fixtureSlide(slideWithBg(whiteTitle.replace('cy="914400"', 'cy="12700"'))));
+await assert.rejects(() => deckContentToPdf(clipped, { deckName: "clipped-text" }), /text would escape the text box/);
+
+if (process.argv.includes("--pixels")) {
+  // The PDF above is from the same extraction and render functions the export
+  // button calls. Rasterize it locally to check actual appearance, not XML.
+  const rasterized = spawnSync("pdftoppm", ["-r", "72", "-singlefile", "-"], {
+    input: Buffer.from(rendered),
+    maxBuffer: 8 * 1024 * 1024,
+  });
+  assert.ifError(rasterized.error);
+  assert.equal(rasterized.status, 0, rasterized.stderr.toString());
+  const ppm = rasterized.stdout;
+  const header = /^P6\s+(\d+)\s+(\d+)\s+255\r?\n/.exec(ppm.subarray(0, 100).toString("latin1"));
+  assert(header, "Poppler must emit a color PPM image");
+  const w = Number(header[1]), h = Number(header[2]);
+  const pixels = ppm.subarray(header[0].length);
+  assert.equal(pixels.length, w * h * 3);
+  const rgb = (x: number, y: number) => pixels.subarray((y * w + x) * 3, (y * w + x) * 3 + 3);
+  for (const [x, y] of [[0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1]]) {
+    assert.deepEqual([...rgb(x, y)], [8, 26, 55], "corners must preserve the specified slide color");
+  }
+  let white = 0;
+  for (let y = 72; y < 144; y++) {
+    for (let x = 72; x < 792; x++) {
+      if (rgb(x, y).every((component) => component > 240)) white++;
+    }
+  }
+  assert(white > 100, "the actual output must render the white foreground on the dark slide");
+  console.log("Synthetic PDF pixels verified: dark corners and visible white title");
+}
 
 console.log("pptx-pdf regression fixtures passed");

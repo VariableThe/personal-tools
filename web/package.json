@@ -9,6 +9,7 @@
     "start": "next start",
     "lint": "eslint",
     "test:pptx-pdf": "node --experimental-strip-types --experimental-loader ./scripts/ts-extension-loader.mjs scripts/test-pptx-pdf.ts",
+    "test:pptx-pdf:pixels": "node --experimental-strip-types --experimental-loader ./scripts/ts-extension-loader.mjs scripts/test-pptx-pdf.ts --pixels",
     "format": "prettier --write \"**/*.{ts,tsx}\"",
     "typecheck": "tsc --noEmit"
   },

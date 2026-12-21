@@ -15,13 +15,14 @@ import { parseXml, findAll, child, children, localName, type XmlNode } from "./p
 import { resolvePart, relsPathFor } from "./pptx-merge";
 
 const EMU_PER_PT = 12700;
+type Rgb = { r: number; g: number; b: number };
 
 export interface TextRun {
   text: string;
   sizePt: number;
   bold: boolean;
   italic: boolean;
-  color: { r: number; g: number; b: number };
+  color: Rgb;
 }
 
 export interface Paragraph {
@@ -43,6 +44,7 @@ export type SlideShape =
     };
 
 export interface SlideContent {
+  background?: Rgb;
   shapes: SlideShape[];
   unsupported: string[];
 }
@@ -183,6 +185,142 @@ function fullRasterBlip(picture: XmlNode, properties: XmlNode | null): XmlNode |
   return blip;
 }
 
+
+function emptyElement(node: XmlNode): boolean {
+  return !node.children.length && !node.text.trim() && !Object.keys(node.attrs).length;
+}
+
+function opaqueRgb(fill: XmlNode | null): Rgb | null {
+  if (!fill || localName(fill.tag) !== "solidFill" || fill.children.length !== 1
+    || fill.text.trim() || Object.keys(fill.attrs).length) return null;
+  const [color] = fill.children;
+  const val = color.attrs["val"];
+  if (localName(color.tag) !== "srgbClr" || !val || !/^[0-9a-f]{6}$/i.test(val)
+    || color.children.length || color.text.trim() || Object.keys(color.attrs).length !== 1) return null;
+  return hexToRgb(val);
+}
+
+function solidBackground(bg: XmlNode): Rgb | null {
+  const [props] = bg.children;
+  if (!props || localName(props.tag) !== "bgPr" || bg.children.length !== 1
+    || bg.text.trim() || props.text.trim() || Object.keys(bg.attrs).length
+    || Object.keys(props.attrs).length) return null;
+  const [fill, effects, ...rest] = props.children;
+  if (rest.length || (effects && (localName(effects.tag) !== "effectLst" || !emptyElement(effects)))) return null;
+  return opaqueRgb(fill ?? null);
+}
+
+// An inherited decoration could obscure the slide's own text in PowerPoint.
+// Only empty/placeholder-only layouts and visible masters are supported here.
+function placeholdersOnly(layer: XmlNode): boolean {
+  const scene = child(layer, "cSld");
+  const tree = scene && child(scene, "spTree");
+  return Boolean(tree?.children.every((shape) => {
+    const name = localName(shape.tag);
+    if (name === "nvGrpSpPr" || name === "grpSpPr") return true;
+    if (name !== "sp") return false;
+    const info = child(shape, "nvSpPr");
+    const properties = info && child(info, "nvPr");
+    return Boolean(properties && child(properties, "ph"));
+  }));
+}
+
+async function hasPlainInheritedLayers(
+  zip: JSZip, slidePath: string, slide: XmlNode, relationships: XmlNode | null
+): Promise<boolean> {
+  function linkedPart(part: string, rels: XmlNode | null, kind: string): string | null {
+    const matches = rels ? children(rels, "Relationship").filter((rel) =>
+      rel.attrs["Type"]?.endsWith("/" + kind)
+    ) : [];
+    if (!matches.length) return null;
+    if (matches.length !== 1 || matches[0].attrs["TargetMode"] === "External" || !matches[0].attrs["Target"]) {
+      throw new Error("Ambiguous slide layout reference");
+    }
+    const path = resolvePart(part.split("/").slice(0, -1).join("/"), matches[0].attrs["Target"]);
+    if (!path) throw new Error("Unsupported slide layout reference");
+    return path;
+  }
+
+  try {
+    const layoutPath = linkedPart(slidePath, relationships, "slideLayout");
+    if (!layoutPath) return true;
+    const layoutFile = zip.file(layoutPath);
+    if (!layoutFile) return false;
+    const layout = parseXml(await layoutFile.async("string")).root;
+    if (localName(layout.tag) !== "sldLayout" || !placeholdersOnly(layout)) return false;
+    if (["0", "false"].includes(slide.attrs["showMasterSp"] ?? "")
+      || ["0", "false"].includes(layout.attrs["showMasterSp"] ?? "")) return true;
+    const relsFile = zip.file(relsPathFor(layoutPath));
+    const rels = relsFile ? parseXml(await relsFile.async("string")).root : null;
+    const masterPath = linkedPart(layoutPath, rels, "slideMaster");
+    const masterFile = masterPath ? zip.file(masterPath) : null;
+    if (!masterFile) return false;
+    const master = parseXml(await masterFile.async("string")).root;
+    return localName(master.tag) === "sldMaster" && placeholdersOnly(master);
+  } catch {
+    return false;
+  }
+}
+
+function plainTextOnColor(
+  node: XmlNode, background: Rgb, width: number, height: number
+): Extract<SlideShape, { kind: "text" }> | null {
+  const metadata = child(node, "nvSpPr");
+  const flags = metadata && child(metadata, "cNvPr");
+  const textbox = metadata && child(metadata, "cNvSpPr");
+  const inheriting = metadata && child(metadata, "nvPr");
+  if (!flags || !["0", "false"].includes(flags.attrs["hidden"] ?? "0") || textbox?.attrs["txBox"] !== "1"
+    || !inheriting || !emptyElement(inheriting)) return null;
+  if (node.children.length !== 3 || node.text.trim()
+    || node.children.some((item) => !["nvSpPr", "spPr", "txBody"].includes(localName(item.tag)))) return null;
+
+  const props = child(node, "spPr");
+  const xfrm = props && child(props, "xfrm");
+  const rect = xfrmRect(xfrm);
+  const coordinates = (item: XmlNode | null, attrs: string[]) =>
+    Boolean(item && !item.children.length && !item.text.trim() && Object.keys(item.attrs).length === attrs.length
+      && attrs.every((key) => /^-?\d{1,14}$/.test(item.attrs[key] ?? "")));
+  if (!props || !xfrm || !rect || rect.w <= 0 || rect.h <= 0 || rect.x < 0 || rect.y < 0
+    || rect.x + rect.w > width || rect.y + rect.h > height || Object.keys(xfrm.attrs).length
+    || xfrm.children.length !== 2 || !coordinates(child(xfrm, "off"), ["x", "y"])
+    || !coordinates(child(xfrm, "ext"), ["cx", "cy"])) return null;
+  if (props.children.some((item) => item !== xfrm
+    && !(localName(item.tag) === "noFill" && emptyElement(item))
+    && !(localName(item.tag) === "prstGeom" && item.attrs["prst"] === "rect"
+      && item.children.every((n) => localName(n.tag) === "avLst" && emptyElement(n))))) return null;
+
+  const body = child(node, "txBody");
+  const bodyProps = body && child(body, "bodyPr");
+  if (!body || !bodyProps || Object.entries(bodyProps.attrs).some(([key, value]) => key !== "wrap" || value !== "none")
+    || bodyProps.children.some((item) => localName(item.tag) !== "spAutoFit" || !emptyElement(item))) return null;
+  if (body.children.some((item) => item !== bodyProps && localName(item.tag) !== "p"
+    && !(localName(item.tag) === "lstStyle" && emptyElement(item)))) return null;
+  const paragraphs: Paragraph[] = [];
+  for (const p of children(body, "p")) {
+    const pPr = child(p, "pPr");
+    if (pPr && (pPr.children.length || pPr.text.trim()
+      || Object.entries(pPr.attrs).some(([key, value]) => key !== "algn" || !["l", "ctr", "r"].includes(value)))) {
+      return null;
+    }
+    const para: Paragraph = { align: pPr?.attrs["algn"] === "ctr" ? "center" : pPr?.attrs["algn"] === "r" ? "right" : "left", runs: [] };
+    for (const item of p.children) {
+      if (item === pPr || (localName(item.tag) === "endParaRPr" && !item.children.length && !item.text.trim())) continue;
+      if (localName(item.tag) !== "r" || item.children.length !== 2) return null;
+      const rPr = child(item, "rPr"), text = child(item, "t");
+      const ink = rPr && rPr.children.length === 1 ? opaqueRgb(child(rPr, "solidFill")) : null;
+      const rSize = rPr?.attrs["sz"];
+      if (!ink || !text || text.children.length || !rSize || !/^\d{3,5}$/.test(rSize)
+        || Object.keys(rPr?.attrs ?? {}).some((key) => !["sz", "b", "lang", "dirty"].includes(key))
+        || (ink.r === background.r && ink.g === background.g && ink.b === background.b)) return null;
+      if (text.text) {
+        para.runs.push({ text: text.text, sizePt: Number(rSize) / 100, bold: rPr?.attrs["b"] === "1", italic: false, color: ink });
+      }
+    }
+    paragraphs.push(para);
+  }
+  return { kind: "text", ...rect, paragraphs };
+}
+
 async function walkSpTree(st: WalkState, tree: XmlNode): Promise<void> {
   for (const node of tree.children) {
     const local = node.tag.includes(":") ? node.tag.slice(node.tag.indexOf(":") + 1) : node.tag;
@@ -321,27 +459,54 @@ export async function extractDeckContent(data: ArrayBuffer | Uint8Array): Promis
     const slideDir = slidePath.split("/").slice(0, -1).join("/");
     const embedById: Record<string, string> = {};
     const relsFile = zip.file(relsPathFor(slidePath));
-    if (relsFile) {
-      const doc = parseXml(await relsFile.async("string"));
-      for (const r of children(doc.root, "Relationship")) {
+    const rels = relsFile ? parseXml(await relsFile.async("string")).root : null;
+    if (rels) {
+      for (const r of children(rels, "Relationship")) {
         if (r.attrs["TargetMode"] === "External") continue;
         embedById[r.attrs["Id"]] = r.attrs["Target"] ?? "";
       }
     }
     const slideDoc = parseXml(await get(slidePath));
-    const tree = findAll(slideDoc.root, "p:cSld")[0];
+    const tree = child(slideDoc.root, "cSld");
+    const spTree = tree && child(tree, "spTree");
     const st: WalkState = { zip, slideDir, embedById, shapes: [], unsupported: [], dx: 0, dy: 0, sx: 1, sy: 1 };
-    if (!tree) {
+    let background: Rgb | undefined;
+    if (["0", "false"].includes(slideDoc.root.attrs["show"] ?? "")) {
+      st.unsupported.push("hidden slide");
+    } else if (!tree) {
       st.unsupported.push("slide missing cSld");
+    } else if (!spTree) {
+      st.unsupported.push("slide missing shape tree");
     } else {
-      if (child(tree, "bg")) st.unsupported.push("custom slide background");
-      else {
-        const spTree = child(tree, "spTree");
-        if (!spTree) st.unsupported.push("slide missing shape tree");
-        else await walkSpTree(st, spTree);
+      const fills = children(tree, "bg");
+      if (!fills.length) {
+        await walkSpTree(st, spTree);
+      } else {
+        const color = fills.length === 1 ? solidBackground(fills[0]) : null;
+        if (!color || children(slideDoc.root, "cSld").length !== 1 || children(tree, "spTree").length !== 1
+          || !(await hasPlainInheritedLayers(zip, slidePath, slideDoc.root, rels))) {
+          st.unsupported.push("complex slide background or inherited layout");
+        } else {
+          background = color;
+          for (const node of spTree.children) {
+            const kind = localName(node.tag);
+            if (kind === "nvGrpSpPr" || (kind === "grpSpPr" && emptyElement(node))) continue;
+            if (kind === "pic" && !fullRasterBlip(node, child(node, "spPr"))) {
+              st.unsupported.push("image with cropped, clipped or ambiguous fill");
+              continue;
+            }
+            const text = kind === "sp" ? plainTextOnColor(node, color, widthPt, heightPt) : null;
+            if (!text || st.shapes.some((other) => other.x < text.x + text.w && text.x < other.x + other.w
+              && other.y < text.y + text.h && text.y < other.y + other.h)) {
+              st.unsupported.push("background slide with unsupported or overlapping foreground");
+              continue;
+            }
+            st.shapes.push(text);
+          }
+        }
       }
     }
-    out.slides.push({ shapes: st.shapes, unsupported: st.unsupported });
+    out.slides.push({ shapes: st.shapes, unsupported: st.unsupported, background });
     if (st.unsupported.length) out.unsupported.push({ slide: slideIndex + 1, kinds: st.unsupported });
   }
   return out;
@@ -522,16 +687,26 @@ export async function deckContentToPdf(
     for (let idx = 0; idx < deck.slides.length; idx++) {
       const slide = deck.slides[idx];
       const page = pdf.getPage(idx);
-      const drawText = async (x: number, yTop: number, w: number, paras: Paragraph[]) => {
+      if (slide.background) {
+        const { r, g, b } = slide.background;
+        page.drawRectangle({ x: 0, y: 0, width: deck.widthPt, height: deck.heightPt, color: rgb(r, g, b) });
+      }
+      const drawText = async (x: number, yTop: number, w: number, paras: Paragraph[], h?: number) => {
         let y = yTop;
         for (const para of paras) {
           const { lines, lineHeight } = await wrapParagraph(pdf, para, Math.max(20, w));
+          if (h !== undefined && lines.length > 1) {
+            throw new Error("PDF export is unavailable because text would wrap on background slide " + (idx + 1));
+          }
           for (const line of lines) {
             const totalW = line.reduce((s, b) => s + b.width, 0);
             let x0 = x;
             if (para.align === "center") x0 = x + Math.max(0, (w - totalW) / 2);
             if (para.align === "right") x0 = x + Math.max(0, w - totalW);
             y -= lineHeight;
+            if (h !== undefined && (totalW > w || y - lineHeight * 0.25 < yTop - h)) {
+              throw new Error("PDF export is unavailable because text would escape the text box on background slide " + (idx + 1));
+            }
             if (y < margin) {
               throw new Error(`PDF export is unavailable because slide ${idx + 1} text does not fit within its page`);
             }
@@ -577,12 +752,12 @@ export async function deckContentToPdf(
           },
         ],
       };
-      const shapes = slide.shapes.length > 0 ? slide.shapes : [placeholder];
+      const shapes = slide.shapes.length > 0 || slide.background ? slide.shapes : [placeholder];
 
       for (const shape of shapes) {
         const top = deck.heightPt - shape.y; // EMU y-down -> PDF y-up
         if (shape.kind === "text") {
-          await drawText(shape.x, top, shape.w, shape.paragraphs);
+          await drawText(shape.x, top, shape.w, shape.paragraphs, slide.background ? shape.h : undefined);
         } else if (shape.kind === "image") {
           const img = shape.ext === "png" ? await pdf.embedPng(shape.data) : await pdf.embedJpg(shape.data);
           const scale = Math.min(shape.w / img.width, shape.h / img.height, 1);
@@ -655,7 +830,8 @@ export async function deckContentToPdf(
         }
       }
 
-      // Footer: slide number.
+      // Keep an explicitly painted slide free of added handout marks.
+      if (slide.background) continue;
       const footerFont = await getFont(pdf, false);
       page.drawText(`Slide ${idx + 1} of ${deck.slides.length}`, {
         x: deck.widthPt - margin - 110,
