@@ -11,7 +11,7 @@
 import JSZip from "jszip";
 import { PDFDocument, rgb, type PDFFont } from "pdf-lib";
 import fontkit from "@pdf-lib/fontkit";
-import { parseXml, findAll, child, children, type XmlNode } from "./pptx-xml";
+import { parseXml, findAll, child, children, localName, type XmlNode } from "./pptx-xml";
 import { resolvePart, relsPathFor } from "./pptx-merge";
 
 const EMU_PER_PT = 12700;
@@ -157,6 +157,32 @@ function placeRect(
   };
 }
 
+// A crop is not a redaction: embedding the original raster can expose pixels
+// PowerPoint intentionally hides. Accept only the unambiguous full rectangle.
+function fullRasterBlip(picture: XmlNode, properties: XmlNode | null): XmlNode | null {
+  const fills = children(picture, "blipFill");
+  if (fills.length !== 1 || fills[0].text.trim()) return null;
+  const [blip, stretch, ...other] = fills[0].children;
+  if (!blip || localName(blip.tag) !== "blip" || blip.children.length || blip.text.trim() || other.length) {
+    return null;
+  }
+  if (stretch) {
+    if (localName(stretch.tag) !== "stretch" || stretch.text.trim() || Object.keys(stretch.attrs).length) {
+      return null;
+    }
+    const [rect, ...extra] = stretch.children;
+    if (extra.length || (rect && (
+      localName(rect.tag) !== "fillRect" || Object.keys(rect.attrs).length || rect.children.length || rect.text.trim()
+    ))) return null;
+  }
+  if (properties) {
+    const presets = children(properties, "prstGeom");
+    if (children(properties, "custGeom").length || presets.length > 1) return null;
+    if (presets.length && presets[0].attrs["prst"] !== "rect") return null;
+  }
+  return blip;
+}
+
 async function walkSpTree(st: WalkState, tree: XmlNode): Promise<void> {
   for (const node of tree.children) {
     const local = node.tag.includes(":") ? node.tag.slice(node.tag.indexOf(":") + 1) : node.tag;
@@ -186,8 +212,12 @@ async function walkSpTree(st: WalkState, tree: XmlNode): Promise<void> {
         st.unsupported.push("image without geometry");
         continue;
       }
-      const blip = child(child(node, "blipFill") ?? { tag: "", attrs: {}, children: [], text: "" }, "blip");
-      const embed = blip ? Object.entries(blip.attrs).find(([k]) => k === "r:embed" || k.endsWith(":embed"))?.[1] : undefined;
+      const blip = fullRasterBlip(node, picPr);
+      if (!blip) {
+        st.unsupported.push("image with cropped, clipped or ambiguous fill");
+        continue;
+      }
+      const embed = Object.entries(blip.attrs).find(([k]) => k === "r:embed" || k.endsWith(":embed"))?.[1];
       const target = embed ? st.embedById[embed] : undefined;
       const abs = target ? resolvePart(st.slideDir, target) : null;
       if (!abs) {
@@ -304,9 +334,12 @@ export async function extractDeckContent(data: ArrayBuffer | Uint8Array): Promis
     if (!tree) {
       st.unsupported.push("slide missing cSld");
     } else {
-      const spTree = child(tree, "spTree");
-      if (!spTree) st.unsupported.push("slide missing shape tree");
-      else await walkSpTree(st, spTree);
+      if (child(tree, "bg")) st.unsupported.push("custom slide background");
+      else {
+        const spTree = child(tree, "spTree");
+        if (!spTree) st.unsupported.push("slide missing shape tree");
+        else await walkSpTree(st, spTree);
+      }
     }
     out.slides.push({ shapes: st.shapes, unsupported: st.unsupported });
     if (st.unsupported.length) out.unsupported.push({ slide: slideIndex + 1, kinds: st.unsupported });

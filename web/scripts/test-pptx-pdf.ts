@@ -32,7 +32,7 @@ const imageWithoutGeometry = `<p:pic>
   <p:blipFill><a:blip r:embed="rIdImage"/></p:blipFill><p:spPr/>
 </p:pic>`;
 
-async function fixtureSlide(slide: string): Promise<Uint8Array> {
+async function fixtureSlide(slide: string, raster?: Uint8Array): Promise<Uint8Array> {
   const zip = new JSZip();
   zip.file(
     "ppt/presentation.xml",
@@ -43,6 +43,13 @@ async function fixtureSlide(slide: string): Promise<Uint8Array> {
     `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>`
   );
   zip.file("ppt/slides/slide1.xml", slide);
+  if (raster) {
+    zip.file("ppt/media/fixture.png", raster);
+    zip.file(
+      "ppt/slides/_rels/slide1.xml.rels",
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdImage" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/fixture.png"/></Relationships>'
+    );
+  }
   return zip.generateAsync({ type: "uint8array" });
 }
 
@@ -99,6 +106,47 @@ assert.deepEqual(malformedImageDeck.unsupported, [{ slide: 1, kinds: ["image wit
 await assert.rejects(
   () => deckContentToPdf(malformedImageDeck, { deckName: "malformed-image-fixture" }),
   /unsupported visual content.*slide 1: image without geometry/
+);
+
+const raster = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGP4z8DA8J8BAAf/Af8Bf4mnAAAAAElFTkSuQmCC",
+  "base64"
+); // two distinguishable pixels: red on the left, green on the right
+const image = (fill: string, preset = "rect") => `<p:pic>
+  <p:blipFill><a:blip r:embed="rIdImage"/>${fill}</p:blipFill>
+  <p:spPr><a:xfrm><a:off x="914400" y="914400"/><a:ext cx="4572000" cy="2286000"/></a:xfrm>
+  <a:prstGeom prst="${preset}"><a:avLst/></a:prstGeom></p:spPr></p:pic>`;
+const stretch = "<a:stretch><a:fillRect/></a:stretch>";
+const plainImage = await extractDeckContent(await fixtureSlide(slideXml(image(stretch)), raster));
+assert.equal(plainImage.unsupported.length, 0);
+assert.equal((await PDFDocument.load(await deckContentToPdf(plainImage, { deckName: "uncropped-fixture" }))).getPageCount(), 1);
+
+// Never put an original raster into the PDF if the red pixel was cropped,
+// masked, or the picture metadata is ambiguous.
+for (const shape of [
+  image('<a:srcRect l="50000"/>' + stretch),
+  image("<a:srcRect/>" + stretch),
+  image('<a:stretch><a:fillRect l="50000"/></a:stretch>'),
+  image(stretch, "ellipse"),
+]) {
+  const cropped = await extractDeckContent(await fixtureSlide(slideXml(shape), raster));
+  assert.deepEqual(cropped.unsupported, [{ slide: 1, kinds: ["image with cropped, clipped or ambiguous fill"] }]);
+  assert.equal(cropped.slides[0].shapes.length, 0, "Original pixels must not enter the render model");
+  await assert.rejects(
+    () => deckContentToPdf(cropped, { deckName: "cropped-fixture" }),
+    /unsupported visual content.*image with cropped, clipped or ambiguous fill/
+  );
+}
+
+const darkSlide = slideXml(textShape("Text on a dark slide")).replace(
+  "<p:cSld>",
+  '<p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val="081A37"/></a:solidFill></p:bgPr></p:bg>'
+);
+const darkDeck = await extractDeckContent(await fixtureSlide(darkSlide));
+assert.deepEqual(darkDeck.unsupported, [{ slide: 1, kinds: ["custom slide background"] }]);
+await assert.rejects(
+  () => deckContentToPdf(darkDeck, { deckName: "background-fixture" }),
+  /unsupported visual content.*custom slide background/
 );
 
 console.log("pptx-pdf regression fixtures passed");
